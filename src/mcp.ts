@@ -1,5 +1,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { createServer as createHttpServer } from "node:http";
+import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import fs from "node:fs";
 import { jidNormalizedUser } from "@whiskeysockets/baileys";
@@ -51,20 +54,11 @@ function formatDbChatForJson(chat: DbChat) {
   };
 }
 
-export async function startMcpServer(
-  mcpLogger: P.Logger,
-  waLogger: P.Logger,
-): Promise<void> {
-  mcpLogger.info("Initializing MCP server...");
-
-  const server = new McpServer({
-    name: "whatsapp-baileys-ts",
-    version: "0.1.0",
-    capabilities: {
-      tools: {},
-      resources: {},
-    },
-  });
+function createServer(mcpLogger: P.Logger, waLogger: P.Logger): McpServer {
+  const server = new McpServer(
+    { name: "whatsapp-baileys-ts", version: "0.1.0" },
+    { capabilities: { tools: {}, resources: {} } },
+  );
 
   server.tool(
     "search_contacts",
@@ -613,23 +607,52 @@ TABLE messages (id TEXT, chat_jid TEXT, sender TEXT, sender_name TEXT, content T
     };
   });
 
-  const transport = new StdioServerTransport();
-  mcpLogger.info("MCP server configured. Connecting stdio transport...");
+  return server;
+}
 
-  try {
-    await server.connect(transport);
-    mcpLogger.info(
-      "MCP transport connected. Server is ready and listening via stdio.",
-    );
-  } catch (error: any) {
-    mcpLogger.error(
-      `[FATAL] Failed to connect MCP transport: ${error.message}`,
-      error,
-    );
-    process.exit(1);
-  }
+export async function startMcpServer(
+  mcpLogger: P.Logger,
+  waLogger: P.Logger,
+): Promise<void> {
+  await createServer(mcpLogger, waLogger).connect(new StdioServerTransport());
+  mcpLogger.info("MCP server listening on stdio.");
+}
 
-  mcpLogger.info(
-    "MCP Server setup complete. Waiting for requests from client...",
-  );
+// Stateless Streamable HTTP at /mcp, for Open WebUI and other remote clients.
+export function startHttpMcpServer(
+  port: number,
+  token: string,
+  mcpLogger: P.Logger,
+  waLogger: P.Logger,
+): void {
+  // The server can read and send WhatsApp messages: every request needs the token.
+  const expected = Buffer.from(`Bearer ${token}`);
+  createHttpServer(async (req, res) => {
+    const auth = Buffer.from(req.headers.authorization ?? "");
+    if (auth.length !== expected.length || !timingSafeEqual(auth, expected)) {
+      res.writeHead(401).end();
+      return;
+    }
+    if (req.url?.split("?")[0] !== "/mcp") {
+      res.writeHead(404).end();
+      return;
+    }
+    const server = createServer(mcpLogger, waLogger);
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    res.on("close", () => {
+      transport.close();
+      server.close();
+    });
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(req, res);
+    } catch (error) {
+      mcpLogger.error({ err: error }, "[MCP HTTP] Request failed");
+      if (!res.headersSent) {
+        res.writeHead(500).end();
+      }
+    }
+  }).listen(port, () => {
+    mcpLogger.info(`MCP server listening on http://0.0.0.0:${port}/mcp`);
+  });
 }

@@ -6,14 +6,20 @@ import {
   DisconnectReason,
   normalizeMessageContent,
   toNumber,
+  downloadMediaMessage,
+  assertMediaContent,
+  type proto,
   type GroupMetadata,
   type WAMessage,
-  type proto,
   isJidGroup,
   jidNormalizedUser,
 } from "@whiskeysockets/baileys";
+// `proto` is re-exported in a way Node's ESM loader can't see as a named export.
+import baileys from "@whiskeysockets/baileys";
 import P from "pino";
 import path from "node:path";
+import fs from "node:fs";
+import { pipeline } from "node:stream/promises";
 import open from "open";
 
 import {
@@ -24,6 +30,7 @@ import {
 } from "./database.ts";
 
 const AUTH_DIR = path.join(import.meta.dirname, "..", "auth_info");
+const MEDIA_DIR = path.join(import.meta.dirname, "..", "data", "media");
 
 export type WhatsAppSocket = ReturnType<typeof makeWASocket>;
 
@@ -94,6 +101,11 @@ function parseMessageForDb(msg: WAMessage): DbMessage | null {
     content: content,
     timestamp: timestamp,
     is_from_me: msg.key.fromMe ?? false,
+    // Keys needed to download the file later; WhatsApp only keeps it for a limited time.
+    media:
+      m.imageMessage || m.videoMessage || m.documentMessage || m.audioMessage
+        ? baileys.proto.WebMessageInfo.encode(msg).finish()
+        : null,
   };
 }
 
@@ -293,4 +305,41 @@ export async function sendWhatsAppMessage(
     logger.error({ err: error, recipientJid }, "Failed to send message");
     return;
   }
+}
+
+// Downloads once into data/media/ and reuses the file afterwards.
+export async function downloadMedia(
+  logger: P.Logger,
+  messageId: string,
+  encoded: Uint8Array
+): Promise<{ path: string; mimetype: string }> {
+  const msg = baileys.proto.WebMessageInfo.decode(encoded);
+  const mimetype =
+    assertMediaContent(normalizeMessageContent(msg.message)).mimetype ??
+    "application/octet-stream";
+  const ext = mimetype.split("/")[1]?.split(";")[0].trim() || "bin";
+  // Message IDs and mimetypes come from other clients; never let them escape MEDIA_DIR.
+  const name = [messageId, ext].map((s) => s.replace(/[^\w-]/g, "_")).join(".");
+  const file = path.join(MEDIA_DIR, name);
+  if (fs.existsSync(file)) {
+    return { path: file, mimetype };
+  }
+
+  const sock = activeSocket;
+  if (!sock) {
+    throw new Error("WhatsApp socket not connected.");
+  }
+  // Streamed to disk: documents can be up to 2 GB.
+  const stream = await downloadMediaMessage(
+    msg,
+    "stream",
+    {},
+    // Asks the phone to re-upload media whose WhatsApp copy has expired.
+    { logger, reuploadRequest: sock.updateMediaMessage }
+  );
+  fs.mkdirSync(MEDIA_DIR, { recursive: true });
+  await pipeline(stream, fs.createWriteStream(`${file}.part`));
+  fs.renameSync(`${file}.part`, file);
+  logger.info({ messageId, file }, "Media downloaded");
+  return { path: file, mimetype };
 }

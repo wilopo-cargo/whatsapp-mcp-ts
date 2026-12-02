@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import fs from "node:fs";
 import { jidNormalizedUser } from "@whiskeysockets/baileys";
 
 import {
@@ -12,9 +13,10 @@ import {
   getMessagesAround,
   searchDbForContacts,
   searchMessages,
+  getMessageMedia,
 } from "./database.ts";
 
-import { sendWhatsAppMessage } from "./whatsapp.ts";
+import { sendWhatsAppMessage, downloadMedia } from "./whatsapp.ts";
 import { type P } from "pino";
 
 function formatDbMessageForJson(msg: DbMessage) {
@@ -458,6 +460,62 @@ export async function startMcpServer(
   );
 
   server.tool(
+    "download_media",
+    {
+      message_id: z
+        .string()
+        .describe(
+          "ID of an [Image], [Video], [Audio] or [Document] message, from list_messages or search_messages",
+        ),
+    },
+    async ({ message_id }) => {
+      mcpLogger.info(`[MCP Tool] Executing download_media for ${message_id}`);
+      const media = getMessageMedia(message_id);
+      if (!media) {
+        return {
+          isError: true,
+          content: [
+            { type: "text", text: `No downloadable media for message ${message_id}.` },
+          ],
+        };
+      }
+      try {
+        const file = await downloadMedia(waLogger, message_id, media);
+        // 5 MB is the largest image most model APIs accept inline.
+        const inline =
+          file.mimetype.startsWith("image/") && fs.statSync(file.path).size <= 5_000_000;
+        return {
+          content: [
+            { type: "text", text: `Saved ${file.mimetype} to ${file.path}` },
+            ...(inline
+              ? [
+                  {
+                    type: "image" as const,
+                    data: fs.readFileSync(file.path).toString("base64"),
+                    mimeType: file.mimetype,
+                  },
+                ]
+              : []),
+          ],
+        };
+      } catch (error: any) {
+        mcpLogger.error(
+          `[MCP Tool Error] download_media failed for ${message_id}: ${error.message}`,
+        );
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Error downloading media: ${error.message}. Old media needs the phone online to re-upload it.`,
+            },
+          ],
+        };
+      }
+    },
+  );
+
+  server.tool(
     "search_messages",
     {
       query: z
@@ -543,7 +601,7 @@ export async function startMcpServer(
     mcpLogger.info(`[MCP Resource] Request for ${uri.href}`);
     const schemaText = `
 TABLE chats (jid TEXT PK, name TEXT, last_message_time TIMESTAMP)
-TABLE messages (id TEXT, chat_jid TEXT, sender TEXT, content TEXT, timestamp TIMESTAMP, is_from_me BOOLEAN, PK(id, chat_jid), FK(chat_jid) REFERENCES chats(jid))
+TABLE messages (id TEXT, chat_jid TEXT, sender TEXT, sender_name TEXT, content TEXT, timestamp TIMESTAMP, is_from_me BOOLEAN, media BLOB, PK(id, chat_jid), FK(chat_jid) REFERENCES chats(jid))
             `.trim();
     return {
       contents: [

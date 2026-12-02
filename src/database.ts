@@ -23,6 +23,7 @@ export type Message = {
   timestamp: Date;
   is_from_me: boolean;
   chat_name?: string | null;
+  media?: Uint8Array | null; // Encoded WebMessageInfo for downloadable media
 };
 
 let dbInstance: DatabaseSync | null = null;
@@ -59,15 +60,20 @@ export function initializeDatabase(): DatabaseSync {
             content TEXT,
             timestamp TEXT, -- Store dates as ISO strings
             is_from_me INTEGER, -- Store booleans as 0 or 1
+            media BLOB,       -- Encoded WebMessageInfo, only for downloadable media
             PRIMARY KEY (id, chat_jid),
             FOREIGN KEY (chat_jid) REFERENCES chats(jid) ON DELETE CASCADE
         );
     `);
 
-  // Databases created before sender_name existed.
-  const columns = db.prepare("PRAGMA table_info(messages)").all() as { name: string }[];
-  if (!columns.some((c) => c.name === "sender_name")) {
-    db.exec("ALTER TABLE messages ADD COLUMN sender_name TEXT");
+  // Databases created before these columns existed.
+  const columns = new Set(
+    (db.prepare("PRAGMA table_info(messages)").all() as { name: string }[]).map((c) => c.name),
+  );
+  for (const [name, type] of [["sender_name", "TEXT"], ["media", "BLOB"]]) {
+    if (!columns.has(name)) {
+      db.exec(`ALTER TABLE messages ADD COLUMN ${name} ${type}`);
+    }
   }
 
   db.exec(
@@ -117,8 +123,8 @@ export function storeMessage(message: Message): void {
     storeChat({ jid: message.chat_jid, last_message_time: message.timestamp });
 
     const stmt = db.prepare(`
-            INSERT OR REPLACE INTO messages (id, chat_jid, sender, sender_name, content, timestamp, is_from_me)
-            VALUES (@id, @chat_jid, @sender, @sender_name, @content, @timestamp, @is_from_me)
+            INSERT OR REPLACE INTO messages (id, chat_jid, sender, sender_name, content, timestamp, is_from_me, media)
+            VALUES (@id, @chat_jid, @sender, @sender_name, @content, @timestamp, @is_from_me, @media)
         `);
 
     stmt.run({
@@ -129,6 +135,7 @@ export function storeMessage(message: Message): void {
       content: message.content,
       timestamp: message.timestamp.toISOString(),
       is_from_me: message.is_from_me ? 1 : 0,
+      media: message.media ?? null,
     });
 
     const updateChatTimeStmt = db.prepare(`
@@ -143,6 +150,13 @@ export function storeMessage(message: Message): void {
   } catch (error) {
     console.error("Error storing message:", error);
   }
+}
+
+export function getMessageMedia(messageId: string): Uint8Array | null {
+  const row = getDb()
+    .prepare("SELECT media FROM messages WHERE id = ? AND media IS NOT NULL LIMIT 1")
+    .get(messageId) as { media: Uint8Array } | undefined;
+  return row?.media ?? null;
 }
 
 function parseDateSafe(dateString: string | null | undefined): Date | null {

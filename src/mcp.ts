@@ -14,7 +14,7 @@ import {
   searchMessages,
 } from "./database.ts";
 
-import { sendWhatsAppMessage, type WhatsAppSocket } from "./whatsapp.ts";
+import { sendWhatsAppMessage } from "./whatsapp.ts";
 import { type P } from "pino";
 
 function formatDbMessageForJson(msg: DbMessage) {
@@ -23,11 +23,9 @@ function formatDbMessageForJson(msg: DbMessage) {
     chat_jid: msg.chat_jid,
     chat_name: msg.chat_name ?? "Unknown Chat",
     sender_jid: msg.sender ?? null,
-    sender_display: msg.sender
-      ? msg.sender.split("@")[0]
-      : msg.is_from_me
-        ? "Me"
-        : "Unknown",
+    sender_display: msg.is_from_me
+      ? "Me"
+      : msg.sender_name ?? msg.sender?.split("@")[0] ?? "Unknown",
     content: msg.content,
     timestamp: msg.timestamp.toISOString(),
     is_from_me: msg.is_from_me,
@@ -52,7 +50,6 @@ function formatDbChatForJson(chat: DbChat) {
 }
 
 export async function startMcpServer(
-  sock: WhatsAppSocket | null,
   mcpLogger: P.Logger,
   waLogger: P.Logger,
 ): Promise<void> {
@@ -397,17 +394,6 @@ export async function startMcpServer(
     },
     async ({ recipient, message }) => {
       mcpLogger.info(`[MCP Tool] Executing send_message to ${recipient}`);
-      if (!sock) {
-        mcpLogger.error(
-          "[MCP Tool Error] send_message failed: WhatsApp socket is not available.",
-        );
-        return {
-          isError: true,
-          content: [
-            { type: "text", text: "Error: WhatsApp connection is not active." },
-          ],
-        };
-      }
 
       let normalizedRecipient: string;
       try {
@@ -433,7 +419,6 @@ export async function startMcpServer(
       try {
         const result = await sendWhatsAppMessage(
           waLogger,
-          sock,
           normalizedRecipient,
           message,
         );

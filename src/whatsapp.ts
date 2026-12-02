@@ -4,6 +4,9 @@ import {
   fetchLatestBaileysVersion,
   makeCacheableSignalKeyStore,
   DisconnectReason,
+  normalizeMessageContent,
+  toNumber,
+  type GroupMetadata,
   type WAMessage,
   type proto,
   isJidGroup,
@@ -24,52 +27,56 @@ const AUTH_DIR = path.join(import.meta.dirname, "..", "auth_info");
 
 export type WhatsAppSocket = ReturnType<typeof makeWASocket>;
 
+// Replaced on every reconnect; WhatsApp forces one right after QR pairing.
+let activeSocket: WhatsAppSocket | null = null;
+
+// Baileys asks for group metadata on every group send; serve it from memory.
+const groupCache = new Map<string, GroupMetadata>();
+
+function cacheGroup(meta: GroupMetadata): void {
+  groupCache.set(meta.id, meta);
+  storeChat({ jid: meta.id, name: meta.subject });
+}
+
 function parseMessageForDb(msg: WAMessage): DbMessage | null {
-  if (!msg.message || !msg.key || !msg.key.remoteJid) {
+  // Unwraps ephemeral (disappearing), view-once and similar containers.
+  const m = normalizeMessageContent(msg.message);
+  if (!m || !msg.key || !msg.key.remoteJid) {
     return null;
   }
 
   let content: string | null = null;
-  const messageType = Object.keys(msg.message)[0];
 
-  if (msg.message.conversation) {
-    content = msg.message.conversation;
-  } else if (msg.message.extendedTextMessage?.text) {
-    content = msg.message.extendedTextMessage.text;
-  } else if (msg.message.imageMessage?.caption) {
-    content = `[Image] ${msg.message.imageMessage.caption}`;
-  } else if (msg.message.videoMessage?.caption) {
-    content = `[Video] ${msg.message.videoMessage.caption}`;
-  } else if (msg.message.documentMessage?.caption) {
+  if (m.conversation) {
+    content = m.conversation;
+  } else if (m.extendedTextMessage?.text) {
+    content = m.extendedTextMessage.text;
+  } else if (m.imageMessage) {
+    content = `[Image] ${m.imageMessage.caption ?? ""}`.trim();
+  } else if (m.videoMessage) {
+    content = `[Video] ${m.videoMessage.caption ?? ""}`.trim();
+  } else if (m.documentMessage) {
     content = `[Document] ${
-      msg.message.documentMessage.caption ||
-      msg.message.documentMessage.fileName ||
-      ""
-    }`;
-  } else if (msg.message.audioMessage) {
+      m.documentMessage.caption || m.documentMessage.fileName || ""
+    }`.trim();
+  } else if (m.audioMessage) {
     content = `[Audio]`;
-  } else if (msg.message.stickerMessage) {
+  } else if (m.stickerMessage) {
     content = `[Sticker]`;
-  } else if (msg.message.locationMessage?.address) {
-    content = `[Location] ${msg.message.locationMessage.address}`;
-  } else if (msg.message.contactMessage?.displayName) {
-    content = `[Contact] ${msg.message.contactMessage.displayName}`;
-  } else if (msg.message.pollCreationMessage?.name) {
-    content = `[Poll] ${msg.message.pollCreationMessage.name}`;
+  } else if (m.locationMessage?.address) {
+    content = `[Location] ${m.locationMessage.address}`;
+  } else if (m.contactMessage?.displayName) {
+    content = `[Contact] ${m.contactMessage.displayName}`;
+  } else if (m.pollCreationMessage?.name) {
+    content = `[Poll] ${m.pollCreationMessage.name}`;
   }
 
   if (!content) {
     return null;
   }
 
-  const timestampNum =
-    typeof msg.messageTimestamp === "number"
-      ? msg.messageTimestamp * 1000
-      : typeof msg.messageTimestamp === "bigint"
-      ? Number(msg.messageTimestamp) * 1000
-      : Date.now();
-
-  const timestamp = new Date(timestampNum);
+  // History-sync timestamps arrive as protobuf Long, not number.
+  const timestamp = new Date(toNumber(msg.messageTimestamp) * 1000 || Date.now());
 
   let senderJid: string | null | undefined = msg.key.participant;
   if (!msg.key.fromMe && !senderJid && !isJidGroup(msg.key.remoteJid)) {
@@ -83,6 +90,7 @@ function parseMessageForDb(msg: WAMessage): DbMessage | null {
     id: msg.key.id!,
     chat_jid: msg.key.remoteJid,
     sender: senderJid ? jidNormalizedUser(senderJid) : null,
+    sender_name: msg.key.fromMe ? null : msg.pushName ?? null,
     content: content,
     timestamp: timestamp,
     is_from_me: msg.key.fromMe ?? false,
@@ -106,8 +114,9 @@ export async function startWhatsAppConnection(
       keys: makeCacheableSignalKeyStore(state.keys, logger),
     },
     generateHighQualityLinkPreview: true,
-    shouldIgnoreJid: (jid) => isJidGroup(jid),
+    cachedGroupMetadata: async (jid) => groupCache.get(jid),
   });
+  activeSocket = sock;
 
   sock.ev.process(async (events) => {
     if (events["connection.update"]) {
@@ -143,6 +152,13 @@ export async function startWhatsAppConnection(
       } else if (connection === "open") {
         logger.info(`Connection opened. WA user: ${sock.user?.name}`);
         console.log("Logged as", sock.user?.name);
+        try {
+          const groups = await sock.groupFetchAllParticipating();
+          Object.values(groups).forEach(cacheGroup);
+          logger.info(`Cached metadata for ${groupCache.size} groups.`);
+        } catch (error) {
+          logger.error({ err: error }, "Failed to fetch group metadata");
+        }
       }
     }
 
@@ -222,6 +238,23 @@ export async function startWhatsAppConnection(
         });
       }
     }
+
+    if (events["groups.upsert"]) {
+      events["groups.upsert"].forEach(cacheGroup);
+    }
+
+    const changedGroups = new Set<string>();
+    events["groups.update"]?.forEach((g) => g.id && changedGroups.add(g.id));
+    if (events["group-participants.update"]) {
+      changedGroups.add(events["group-participants.update"].id);
+    }
+    for (const id of changedGroups) {
+      try {
+        cacheGroup(await sock.groupMetadata(id));
+      } catch (error) {
+        logger.warn({ err: error, id }, "Failed to refresh group metadata");
+      }
+    }
   });
 
   return sock;
@@ -229,10 +262,10 @@ export async function startWhatsAppConnection(
 
 export async function sendWhatsAppMessage(
   logger: P.Logger,
-  sock: WhatsAppSocket | null,
   recipientJid: string,
   text: string
 ): Promise<proto.WebMessageInfo | void> {
+  const sock = activeSocket;
   if (!sock || !sock.user) {
     logger.error(
       "Cannot send message: WhatsApp socket not connected or initialized."

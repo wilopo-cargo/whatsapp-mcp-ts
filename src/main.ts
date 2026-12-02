@@ -1,14 +1,17 @@
 import { pino } from "pino";
 import { initializeDatabase } from "./database.ts";
 import { startWhatsAppConnection } from "./whatsapp.ts";
-import { startMcpServer } from "./mcp.ts";
+import { startMcpServer, startHttpMcpServer } from "./mcp.ts";
+
+// HTTP mode runs as a server (Docker): log to stdout so `docker logs` shows it.
+const httpPort = Number(process.env.MCP_HTTP_PORT) || 0;
 
 const waLogger = pino(
   {
     level: process.env.LOG_LEVEL || "info",
     timestamp: pino.stdTimeFunctions.isoTime,
   },
-  pino.destination("./wa-logs.txt")
+  pino.destination(httpPort ? 1 : "./wa-logs.txt")
 );
 
 const mcpLogger = pino(
@@ -16,13 +19,16 @@ const mcpLogger = pino(
     level: process.env.LOG_LEVEL || "info",
     timestamp: pino.stdTimeFunctions.isoTime,
   },
-  pino.destination("./mcp-logs.txt")
+  pino.destination(httpPort ? 1 : "./mcp-logs.txt")
 );
 
 async function main() {
   mcpLogger.info("Starting WhatsApp MCP Server...");
 
   try {
+    if (httpPort && !process.env.MCP_AUTH_TOKEN) {
+      throw new Error("MCP_AUTH_TOKEN is required when MCP_HTTP_PORT is set.");
+    }
     mcpLogger.info("Initializing database...");
     initializeDatabase();
     mcpLogger.info("Database initialized successfully.");
@@ -41,7 +47,11 @@ async function main() {
 
   try {
     mcpLogger.info("Starting MCP server...");
-    await startMcpServer(mcpLogger, waLogger);
+    if (httpPort) {
+      startHttpMcpServer(httpPort, process.env.MCP_AUTH_TOKEN!, mcpLogger, waLogger);
+    } else {
+      await startMcpServer(mcpLogger, waLogger);
+    }
     mcpLogger.info("MCP Server started and listening.");
   } catch (error: any) {
     mcpLogger.fatal({ err: error }, "Failed to start MCP server");

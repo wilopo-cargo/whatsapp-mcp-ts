@@ -136,12 +136,14 @@ export async function startWhatsAppConnection(
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
-        logger.info(
-          { qrCodeData: qr },
-          "QR Code Received. Copy the qrCodeData string and use a QR code generator (e.g., online website) to display and scan it with your WhatsApp app."
-        );
-        // for now we roughly open the QR code in a browser
-        await open(`https://quickchart.io/qr?text=${encodeURIComponent(qr)}`);
+        const url = `https://quickchart.io/qr?text=${encodeURIComponent(qr)}`;
+        // stderr, because stdout carries the MCP protocol in stdio mode.
+        console.error(`Scan with WhatsApp > Linked Devices: ${url}`);
+        logger.info({ qrCodeData: qr }, "QR code received");
+        // Servers (HTTP mode) have no browser to open.
+        if (!process.env.MCP_HTTP_PORT) {
+          await open(url);
+        }
       }
 
       if (connection === "close") {
@@ -163,7 +165,7 @@ export async function startWhatsAppConnection(
         }
       } else if (connection === "open") {
         logger.info(`Connection opened. WA user: ${sock.user?.name}`);
-        console.log("Logged as", sock.user?.name);
+        console.error("Logged as", sock.user?.name);
         try {
           const groups = await sock.groupFetchAllParticipating();
           Object.values(groups).forEach(cacheGroup);

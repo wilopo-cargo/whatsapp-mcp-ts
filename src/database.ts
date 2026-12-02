@@ -18,6 +18,7 @@ export type Message = {
   id: string;
   chat_jid: string;
   sender?: string | null;
+  sender_name?: string | null; // WhatsApp push name; group senders may only have a LID
   content: string;
   timestamp: Date;
   is_from_me: boolean;
@@ -54,6 +55,7 @@ export function initializeDatabase(): DatabaseSync {
             id TEXT,
             chat_jid TEXT,
             sender TEXT,      -- JID of the sender (can be group participant or contact)
+            sender_name TEXT, -- Sender's WhatsApp push name
             content TEXT,
             timestamp TEXT, -- Store dates as ISO strings
             is_from_me INTEGER, -- Store booleans as 0 or 1
@@ -61,6 +63,12 @@ export function initializeDatabase(): DatabaseSync {
             FOREIGN KEY (chat_jid) REFERENCES chats(jid) ON DELETE CASCADE
         );
     `);
+
+  // Databases created before sender_name existed.
+  const columns = db.prepare("PRAGMA table_info(messages)").all() as { name: string }[];
+  if (!columns.some((c) => c.name === "sender_name")) {
+    db.exec("ALTER TABLE messages ADD COLUMN sender_name TEXT");
+  }
 
   db.exec(
     `CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON messages (timestamp);`,
@@ -109,14 +117,15 @@ export function storeMessage(message: Message): void {
     storeChat({ jid: message.chat_jid, last_message_time: message.timestamp });
 
     const stmt = db.prepare(`
-            INSERT OR REPLACE INTO messages (id, chat_jid, sender, content, timestamp, is_from_me)
-            VALUES (@id, @chat_jid, @sender, @content, @timestamp, @is_from_me)
+            INSERT OR REPLACE INTO messages (id, chat_jid, sender, sender_name, content, timestamp, is_from_me)
+            VALUES (@id, @chat_jid, @sender, @sender_name, @content, @timestamp, @is_from_me)
         `);
 
     stmt.run({
       id: message.id,
       chat_jid: message.chat_jid,
       sender: message.sender ?? null,
+      sender_name: message.sender_name ?? null,
       content: message.content,
       timestamp: message.timestamp.toISOString(),
       is_from_me: message.is_from_me ? 1 : 0,
@@ -151,6 +160,7 @@ function rowToMessage(row: any): Message {
     id: row.id,
     chat_jid: row.chat_jid,
     sender: row.sender,
+    sender_name: row.sender_name,
     content: row.content,
     timestamp: parseDateSafe(row.timestamp)!,
     is_from_me: Boolean(row.is_from_me),

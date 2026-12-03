@@ -147,7 +147,11 @@ export async function startWhatsAppConnection(
     cachedGroupMetadata: async (jid) => groupCache.get(jid),
     // WhatsApp only sends old messages when the device is linked, and only in
     // full to desktop clients. Changing this needs a fresh link (new QR scan).
-    browser: Browsers.macOS("Desktop"),
+    // Not macOS/Windows: Baileys 6.x then advertises the DARWIN/WIN32 web
+    // sub-platform, which WhatsApp rejects with 428 before the QR
+    // (WhiskeySockets/Baileys#2880). Ubuntu keeps WEB_BROWSER but still links as
+    // a DESKTOP platform with requireFullSync.
+    browser: Browsers.ubuntu("Desktop"),
     syncFullHistory: true,
   });
   activeSocket = sock;

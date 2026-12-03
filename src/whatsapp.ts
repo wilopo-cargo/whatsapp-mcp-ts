@@ -4,12 +4,14 @@ import {
   fetchLatestBaileysVersion,
   makeCacheableSignalKeyStore,
   DisconnectReason,
+  Browsers,
   normalizeMessageContent,
   toNumber,
   downloadMediaMessage,
   assertMediaContent,
   type proto,
   type GroupMetadata,
+  type Contact,
   type WAMessage,
   isJidGroup,
   jidNormalizedUser,
@@ -25,7 +27,9 @@ import open from "open";
 import {
   initializeDatabase,
   storeMessage,
+  storeMessages,
   storeChat,
+  nameChats,
   type Message as DbMessage,
 } from "./database.ts";
 
@@ -43,6 +47,16 @@ const groupCache = new Map<string, GroupMetadata>();
 function cacheGroup(meta: GroupMetadata): void {
   groupCache.set(meta.id, meta);
   storeChat({ jid: meta.id, name: meta.subject });
+}
+
+// A saved address-book name replaces any name; the contact's own push name only fills a gap.
+function nameChatsFromContacts(contacts: Partial<Contact>[]): void {
+  for (const c of contacts) {
+    const name = c.name ?? c.notify ?? c.verifiedName;
+    if (name) {
+      nameChats([c.id, c.lid], name, Boolean(c.name));
+    }
+  }
 }
 
 function parseMessageForDb(msg: WAMessage): DbMessage | null {
@@ -127,6 +141,10 @@ export async function startWhatsAppConnection(
     },
     generateHighQualityLinkPreview: true,
     cachedGroupMetadata: async (jid) => groupCache.get(jid),
+    // WhatsApp only sends old messages when the device is linked, and only in
+    // full to desktop clients. Changing this needs a fresh link (new QR scan).
+    browser: Browsers.macOS("Desktop"),
+    syncFullHistory: true,
   });
   activeSocket = sock;
 
@@ -194,16 +212,21 @@ export async function startWhatsAppConnection(
             : undefined,
         })
       );
+      nameChatsFromContacts(contacts);
 
-      let storedCount = 0;
-      messages.forEach((msg) => {
-        const parsed = parseMessageForDb(msg);
-        if (parsed) {
-          storeMessage(parsed);
-          storedCount++;
-        }
-      });
-      logger.info(`Stored ${storedCount} messages from history sync.`);
+      const parsed = messages.map(parseMessageForDb).filter((m) => m !== null);
+      storeMessages(parsed);
+      logger.info(
+        { syncType, progress, received: messages.length },
+        `Stored ${parsed.length} messages from history sync.`
+      );
+    }
+
+    if (events["contacts.upsert"]) {
+      nameChatsFromContacts(events["contacts.upsert"]);
+    }
+    if (events["contacts.update"]) {
+      nameChatsFromContacts(events["contacts.update"]);
     }
 
     if (events["messages.upsert"]) {

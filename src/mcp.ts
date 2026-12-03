@@ -319,7 +319,7 @@ function createServer(mcpLogger: P.Logger, waLogger: P.Logger): McpServer {
   server.registerTool(
     "list_group_members",
     {
-      description: "Fetch the current roster of one WhatsApp group, including quiet members. Names are optional and come from saved contacts or synced messages.",
+      description: "Fetch the current WhatsApp group roster, including quiet members. Names and phone JIDs are returned only when known to the linked account.",
       inputSchema: {
         chat_jid: z.string()
           .regex(/^\d+(?:-\d+)?@g\.us$/, "Use a group JID from list_chats")
@@ -692,6 +692,7 @@ function createServer(mcpLogger: P.Logger, waLogger: P.Logger): McpServer {
 TABLE chats (jid TEXT PK, name TEXT, last_message_time TIMESTAMP)
 TABLE messages (id TEXT, chat_jid TEXT, sender TEXT, sender_name TEXT, content TEXT, timestamp TIMESTAMP, is_from_me BOOLEAN, media BLOB, PK(id, chat_jid), FK(chat_jid) REFERENCES chats(jid))
 TABLE saved_contacts (jid TEXT PK, name TEXT NOT NULL)
+TABLE contact_phone_jids (account_jid TEXT NOT NULL, lid TEXT NOT NULL, phone_jid TEXT NOT NULL, PK(account_jid, lid))
             `.trim();
     return {
       contents: [

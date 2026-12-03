@@ -65,3 +65,26 @@ test('group member names prefer saved contacts and match exact JIDs', async () =
   )
   assert.deepEqual(database.getChats(20).map(({ jid }) => jid), ['group@g.us'])
 })
+
+test('phone JID mappings persist per account and never infer LIDs', async () => {
+  tempDir = await mkdtemp(path.join(os.tmpdir(), 'whatsapp-roster-'))
+  const srcDir = path.join(tempDir, 'src')
+  await mkdir(srcDir)
+  await copyFile(new URL('../src/database.ts', import.meta.url), path.join(srcDir, 'database.ts'))
+  database = await import(pathToFileURL(path.join(srcDir, 'database.ts')).href)
+  database.initializeDatabase()
+
+  database.storePhoneJidMapping('account-a', '123@lid', '123@s.whatsapp.net')
+  assert.deepEqual([...database.lookupRosterPhoneJids('account-a', [
+    '123@lid', '456@lid', '123@s.whatsapp.net',
+  ])], [['123@lid', '123@s.whatsapp.net']])
+  assert.deepEqual([...database.lookupRosterPhoneJids('account-b', ['123@lid'])], [])
+
+  database.closeDatabase()
+  database = undefined
+  database = await import(pathToFileURL(path.join(srcDir, 'database.ts')).href + '?reopen')
+  assert.deepEqual([...database.lookupRosterPhoneJids('account-a', ['123@lid'])], [
+    ['123@lid', '123@s.whatsapp.net'],
+  ])
+  assert.deepEqual([...database.lookupRosterPhoneJids('account-b', ['123@lid'])], [])
+})

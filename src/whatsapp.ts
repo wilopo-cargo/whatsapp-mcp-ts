@@ -32,6 +32,8 @@ import {
   nameChats,
   lookupGroupMemberNames,
   storeSavedContactNames,
+  lookupRosterPhoneJids,
+  storePhoneJidMapping,
   type Message as DbMessage,
 } from "./database.ts";
 import { downloadPublicImage, parsePublicImageUrl } from "./public-image.ts";
@@ -56,9 +58,29 @@ function cacheGroup(meta: GroupMetadata): void {
   storeChat({ jid: meta.id, name: meta.subject });
 }
 
+const PHONE_JID = /^\d+@s\.whatsapp\.net$/;
+
+function recordPhoneJidMapping(
+  accountJid: string,
+  lid: string | null | undefined,
+  phone: string | null | undefined,
+): void {
+  if (!accountJid || !lid || !phone) return;
+  const normalizedLid = jidNormalizedUser(lid);
+  const phoneJid = jidNormalizedUser(phone);
+  if (/^\d+@lid$/.test(normalizedLid) && PHONE_JID.test(phoneJid)) {
+    storePhoneJidMapping(accountJid, normalizedLid, phoneJid);
+  }
+}
+
 // A saved address-book name replaces any name; the contact's own push name only fills a gap.
-function nameChatsFromContacts(contacts: Partial<Contact>[], saveAddressBook = false): void {
+function nameChatsFromContacts(
+  contacts: Partial<Contact>[],
+  saveAddressBook = false,
+  accountJid = "",
+): void {
   for (const c of contacts) {
+    recordPhoneJidMapping(accountJid, c.lid, c.id);
     // History uses conversation titles as Contact.name; only contact events
     // supply saved address-book names.
     if (saveAddressBook && c.name !== undefined) {
@@ -170,6 +192,10 @@ export async function startWhatsAppConnection(
   });
   activeSocket = sock;
 
+  sock.ev.on("chats.phoneNumberShare", ({ lid, jid }) => {
+    recordPhoneJidMapping(jidNormalizedUser(sock.user?.id), lid, jid);
+  });
+
   sock.ev.process(async (events) => {
     if (events["connection.update"]) {
       const update = events["connection.update"];
@@ -232,16 +258,18 @@ export async function startWhatsAppConnection(
       const { chats, contacts, messages, isLatest, progress, syncType } =
         events["messaging-history.set"];
 
-      chats.forEach((chat) =>
+      const accountJid = jidNormalizedUser(sock.user?.id);
+      for (const chat of chats) {
+        recordPhoneJidMapping(accountJid, chat.lidJid || chat.id, chat.pnJid || chat.id);
         storeChat({
           jid: chat.id,
           name: chat.name,
           last_message_time: chat.conversationTimestamp
             ? new Date(Number(chat.conversationTimestamp) * 1000)
             : undefined,
-        })
-      );
-      nameChatsFromContacts(contacts);
+        });
+      }
+      nameChatsFromContacts(contacts, false, accountJid);
 
       const parsed = messages.map(parseMessageForDb).filter((m) => m !== null);
       storeMessages(parsed);
@@ -252,10 +280,10 @@ export async function startWhatsAppConnection(
     }
 
     if (events["contacts.upsert"]) {
-      nameChatsFromContacts(events["contacts.upsert"], true);
+      nameChatsFromContacts(events["contacts.upsert"], true, jidNormalizedUser(sock.user?.id));
     }
     if (events["contacts.update"]) {
-      nameChatsFromContacts(events["contacts.update"], true);
+      nameChatsFromContacts(events["contacts.update"], true, jidNormalizedUser(sock.user?.id));
     }
 
     if (events["messages.upsert"]) {
@@ -335,6 +363,7 @@ export async function getGroupMembers(chatJid: string) {
   const group = await sock.groupMetadata(chatJid);
   const jids = group.participants.map(({ id }) => jidNormalizedUser(id));
   const names = lookupGroupMemberNames(jids);
+  const phoneJids = lookupRosterPhoneJids(jidNormalizedUser(sock.user.id), jids);
   return {
     chat_jid: group.id,
     chat_name: group.subject,
@@ -343,6 +372,7 @@ export async function getGroupMembers(chatJid: string) {
       const contact = names.get(jids[index]);
       return {
         jid: id,
+        phone_jid: PHONE_JID.test(jids[index]) ? jids[index] : phoneJids.get(jids[index]) ?? null,
         role: admin ?? "member",
         name: contact?.name ?? null,
         name_source: contact?.source ?? null,

@@ -20,6 +20,7 @@ import {
 } from "./database.ts";
 
 import { sendWhatsAppMessage, sendWhatsAppImages, downloadMedia } from "./whatsapp.ts";
+import { parsePublicImageUrl } from "./public-image.ts";
 import { type P } from "pino";
 
 function formatDbMessageForJson(msg: DbMessage) {
@@ -453,20 +454,9 @@ function createServer(mcpLogger: P.Logger, waLogger: P.Logger): McpServer {
     },
   );
 
-  // Public GCS objects only. The server fetches these URLs itself, so an open
-  // allowlist would let a prompt pull internal endpoints (cloud metadata, other
-  // containers) and post the result to WhatsApp.
-  const gcsUrl = z
-    .string()
-    .refine((u) => {
-      if (!URL.canParse(u)) return false;
-      const { protocol, hostname } = new URL(u);
-      return (
-        protocol === "https:" &&
-        (hostname === "storage.googleapis.com" ||
-          hostname.endsWith(".storage.googleapis.com"))
-      );
-    }, "Must be a public https://storage.googleapis.com/ URL");
+  const imageUrl = z.string().refine((url) => parsePublicImageUrl(url) !== null, {
+    message: "Use a public Google Cloud Storage HTTPS URL or a Google Drive file share link.",
+  });
 
   server.tool(
     "send_images",
@@ -479,7 +469,9 @@ function createServer(mcpLogger: P.Logger, waLogger: P.Logger): McpServer {
       images: z
         .array(
           z.object({
-            url: gcsUrl.describe("Public Google Cloud Storage URL of the image"),
+            url: imageUrl.describe(
+              "Public GCS image URL or a Google Drive image shared as Anyone with the link",
+            ),
             caption: z.string().optional().describe("Caption shown under this image"),
           }),
         )
@@ -512,13 +504,14 @@ function createServer(mcpLogger: P.Logger, waLogger: P.Logger): McpServer {
             },
           ],
         };
-      } catch (error: any) {
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
         mcpLogger.error(
-          `[MCP Tool Error] send_images failed for ${recipient}: ${error.message}`,
+          `[MCP Tool Error] send_images failed for ${recipient}: ${message}`,
         );
         return {
           isError: true,
-          content: [{ type: "text", text: `Error sending images: ${error.message}` }],
+          content: [{ type: "text", text: `Error sending images: ${message}` }],
         };
       }
     },

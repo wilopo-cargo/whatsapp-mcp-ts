@@ -32,6 +32,7 @@ import {
   nameChats,
   type Message as DbMessage,
 } from "./database.ts";
+import { downloadPublicImage, parsePublicImageUrl } from "./public-image.ts";
 
 const AUTH_DIR = path.join(import.meta.dirname, "..", "auth_info");
 const MEDIA_DIR = path.join(import.meta.dirname, "..", "data", "media");
@@ -347,8 +348,7 @@ export async function sendWhatsAppMessage(
   }
 }
 
-// Sent one by one, in order: Baileys has no album message, and WhatsApp clients
-// stack consecutive photos into a grid anyway. Stops at the first failure.
+// Send separate image messages in input order, stopping at the first failure.
 export async function sendWhatsAppImages(
   logger: P.Logger,
   recipientJid: string,
@@ -362,11 +362,20 @@ export async function sendWhatsAppImages(
   const ids: string[] = [];
   for (const { url, caption } of images) {
     try {
-      const result = await sock.sendMessage(jid, { image: { url }, caption });
-      ids.push(result?.key.id ?? "");
+      const source = parsePublicImageUrl(url);
+      if (!source) {
+        throw new Error("Use a public Google Cloud Storage URL or a Google Drive file share link.");
+      }
+      const { image, mimetype } = await downloadPublicImage(source);
+      const result = await sock.sendMessage(jid, { image, mimetype, caption });
+      if (!result?.key.id) {
+        throw new Error("WhatsApp did not return a message ID.");
+      }
+      ids.push(result.key.id);
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
       throw new Error(
-        `Sent ${ids.length} of ${images.length} images; failed on ${url}: ${(error as Error).message}`
+        `Sent ${ids.length} of ${images.length} images; failed on image ${ids.length + 1}: ${message}`
       );
     }
   }

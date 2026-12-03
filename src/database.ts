@@ -147,8 +147,45 @@ export function storeMessage(message: Message): void {
       timestamp: message.timestamp.toISOString(),
       jid: message.chat_jid,
     });
+
+    // Individual chats have no subject: fall back to the sender's push name.
+    if (!message.is_from_me && message.sender_name && !message.chat_jid.endsWith("@g.us")) {
+      db.prepare("UPDATE chats SET name = ? WHERE jid = ? AND name IS NULL").run(
+        message.sender_name,
+        message.chat_jid,
+      );
+    }
   } catch (error) {
     console.error("Error storing message:", error);
+  }
+}
+
+// One transaction per history batch; committing every row makes a full sync crawl.
+export function storeMessages(messages: Message[]): void {
+  const db = getDb();
+  db.exec("BEGIN");
+  try {
+    messages.forEach(storeMessage);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+// Names only chats that already exist, so the address book doesn't flood list_chats.
+export function nameChats(
+  jids: (string | null | undefined)[],
+  name: string,
+  overwrite: boolean,
+): void {
+  const stmt = getDb().prepare(
+    "UPDATE chats SET name = ? WHERE jid = ? AND (? OR name IS NULL)",
+  );
+  for (const jid of jids) {
+    if (jid) {
+      stmt.run(name, jid, overwrite ? 1 : 0);
+    }
   }
 }
 

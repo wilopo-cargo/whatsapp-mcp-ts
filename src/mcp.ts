@@ -19,7 +19,12 @@ import {
   getMessageMedia,
 } from "./database.ts";
 
-import { sendWhatsAppMessage, sendWhatsAppImages, downloadMedia } from "./whatsapp.ts";
+import {
+  sendWhatsAppMessage,
+  sendWhatsAppImages,
+  downloadMedia,
+  getGroupMembers,
+} from "./whatsapp.ts";
 import { parsePublicImageUrl } from "./public-image.ts";
 import { type P } from "pino";
 
@@ -306,6 +311,32 @@ function createServer(mcpLogger: P.Logger, waLogger: P.Logger): McpServer {
               text: `Error retrieving chat ${chat_jid}: ${error.message}`,
             },
           ],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "list_group_members",
+    {
+      description: "Fetch the current roster of one WhatsApp group, including quiet members. Names are optional and come from saved contacts or synced messages.",
+      inputSchema: {
+        chat_jid: z.string()
+          .regex(/^\d+(?:-\d+)?@g\.us$/, "Use a group JID from list_chats")
+          .describe("WhatsApp group JID from list_chats"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ chat_jid }) => {
+      try {
+        const roster = await getGroupMembers(chat_jid);
+        return { content: [{ type: "text", text: JSON.stringify(roster, null, 2) }] };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        mcpLogger.error({ err: error, chat_jid }, "Could not list WhatsApp group members");
+        return {
+          isError: true,
+          content: [{ type: "text", text: `Could not list WhatsApp group members: ${message}` }],
         };
       }
     },
@@ -660,6 +691,7 @@ function createServer(mcpLogger: P.Logger, waLogger: P.Logger): McpServer {
     const schemaText = `
 TABLE chats (jid TEXT PK, name TEXT, last_message_time TIMESTAMP)
 TABLE messages (id TEXT, chat_jid TEXT, sender TEXT, sender_name TEXT, content TEXT, timestamp TIMESTAMP, is_from_me BOOLEAN, media BLOB, PK(id, chat_jid), FK(chat_jid) REFERENCES chats(jid))
+TABLE saved_contacts (jid TEXT PK, name TEXT NOT NULL)
             `.trim();
     return {
       contents: [

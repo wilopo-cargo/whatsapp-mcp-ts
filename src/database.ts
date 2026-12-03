@@ -80,6 +80,12 @@ export function initializeDatabase(): DatabaseSync {
       jid TEXT PRIMARY KEY,
       name TEXT NOT NULL
   )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS contact_phone_jids (
+      account_jid TEXT NOT NULL,
+      lid TEXT NOT NULL,
+      phone_jid TEXT NOT NULL,
+      PRIMARY KEY (account_jid, lid)
+  )`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_sender_timestamp
     ON messages (sender, timestamp DESC)`);
   db.exec("DROP INDEX IF EXISTS idx_messages_sender");
@@ -129,6 +135,25 @@ export function lookupGroupMemberNames(
     if (message) names.set(jid, { name: message.name, source: "message" });
   }
   return names;
+}
+
+export function storePhoneJidMapping(accountJid: string, lid: string, phoneJid: string): void {
+  const db = getDb();
+  db.prepare(`INSERT INTO contact_phone_jids (account_jid, lid, phone_jid)
+    VALUES (?, ?, ?) ON CONFLICT(account_jid, lid) DO UPDATE SET phone_jid = excluded.phone_jid`)
+    .run(accountJid, lid, phoneJid);
+}
+
+export function lookupRosterPhoneJids(accountJid: string, jids: string[]): Map<string, string> {
+  const db = getDb();
+  const lookup = db.prepare(`SELECT phone_jid FROM contact_phone_jids
+    WHERE account_jid = ? AND lid = ?`);
+  const mappings = new Map<string, string>();
+  for (const jid of jids) {
+    const row = lookup.get(accountJid, jid) as { phone_jid: string } | undefined;
+    if (row) mappings.set(jid, row.phone_jid);
+  }
+  return mappings;
 }
 
 export function storeChat(chat: Partial<Chat> & { jid: string }): void {

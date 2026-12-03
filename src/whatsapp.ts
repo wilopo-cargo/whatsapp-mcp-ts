@@ -30,6 +30,8 @@ import {
   storeMessages,
   storeChat,
   nameChats,
+  lookupGroupMemberNames,
+  storeSavedContactNames,
   type Message as DbMessage,
 } from "./database.ts";
 import { downloadPublicImage, parsePublicImageUrl } from "./public-image.ts";
@@ -55,8 +57,19 @@ function cacheGroup(meta: GroupMetadata): void {
 }
 
 // A saved address-book name replaces any name; the contact's own push name only fills a gap.
-function nameChatsFromContacts(contacts: Partial<Contact>[]): void {
+function nameChatsFromContacts(contacts: Partial<Contact>[], saveAddressBook = false): void {
   for (const c of contacts) {
+    // History uses conversation titles as Contact.name; only contact events
+    // supply saved address-book names.
+    if (saveAddressBook && c.name !== undefined) {
+      const jids = new Set<string>();
+      for (const id of [c.id, c.lid]) {
+        if (!id) continue;
+        const jid = jidNormalizedUser(id);
+        if (jid.endsWith("@s.whatsapp.net") || jid.endsWith("@lid")) jids.add(jid);
+      }
+      if (jids.size) storeSavedContactNames([...jids], c.name);
+    }
     const name = c.name ?? c.notify ?? c.verifiedName;
     if (name) {
       nameChats([c.id, c.lid], name, Boolean(c.name));
@@ -239,10 +252,10 @@ export async function startWhatsAppConnection(
     }
 
     if (events["contacts.upsert"]) {
-      nameChatsFromContacts(events["contacts.upsert"]);
+      nameChatsFromContacts(events["contacts.upsert"], true);
     }
     if (events["contacts.update"]) {
-      nameChatsFromContacts(events["contacts.update"]);
+      nameChatsFromContacts(events["contacts.update"], true);
     }
 
     if (events["messages.upsert"]) {
@@ -311,6 +324,31 @@ export async function startWhatsAppConnection(
   });
 
   return sock;
+}
+
+export async function getGroupMembers(chatJid: string) {
+  const sock = activeSocket;
+  if (!sock?.user || !sock.ws.isOpen) {
+    throw new Error("WhatsApp is not connected. Try again once the linked account is online.");
+  }
+
+  const group = await sock.groupMetadata(chatJid);
+  const jids = group.participants.map(({ id }) => jidNormalizedUser(id));
+  const names = lookupGroupMemberNames(jids);
+  return {
+    chat_jid: group.id,
+    chat_name: group.subject,
+    member_count: group.participants.length,
+    members: group.participants.map(({ id, admin }, index) => {
+      const contact = names.get(jids[index]);
+      return {
+        jid: id,
+        role: admin ?? "member",
+        name: contact?.name ?? null,
+        name_source: contact?.source ?? null,
+      };
+    }),
+  };
 }
 
 export async function sendWhatsAppMessage(

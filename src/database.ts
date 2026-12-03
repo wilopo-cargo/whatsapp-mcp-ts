@@ -76,6 +76,14 @@ export function initializeDatabase(): DatabaseSync {
     }
   }
 
+  db.exec(`CREATE TABLE IF NOT EXISTS saved_contacts (
+      jid TEXT PRIMARY KEY,
+      name TEXT NOT NULL
+  )`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_sender_timestamp
+    ON messages (sender, timestamp DESC)`);
+  db.exec("DROP INDEX IF EXISTS idx_messages_sender");
+
   db.exec(
     `CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON messages (timestamp);`,
   );
@@ -83,13 +91,44 @@ export function initializeDatabase(): DatabaseSync {
     `CREATE INDEX IF NOT EXISTS idx_messages_chat_jid ON messages (chat_jid);`,
   );
   db.exec(
-    `CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages (sender);`,
-  );
-  db.exec(
     `CREATE INDEX IF NOT EXISTS idx_chats_last_message_time ON chats (last_message_time);`,
   );
 
   return db;
+}
+
+export function storeSavedContactNames(jids: string[], name: string): void {
+  const db = getDb();
+  const trimmedName = name.trim();
+  const stmt = trimmedName
+    ? db.prepare("INSERT INTO saved_contacts (jid, name) VALUES (?, ?) ON CONFLICT(jid) DO UPDATE SET name = excluded.name")
+    : db.prepare("DELETE FROM saved_contacts WHERE jid = ?");
+  for (const jid of jids) {
+    trimmedName ? stmt.run(jid, trimmedName) : stmt.run(jid);
+  }
+}
+
+export function lookupGroupMemberNames(
+  jids: string[],
+): Map<string, { name: string; source: "saved_contact" | "message" }> {
+  const db = getDb();
+  const savedContact = db.prepare("SELECT name FROM saved_contacts WHERE jid = ?");
+  const latestMessage = db.prepare(`
+    SELECT sender_name AS name FROM messages
+    WHERE sender = ? AND is_from_me = 0 AND TRIM(COALESCE(sender_name, '')) <> ''
+    ORDER BY timestamp DESC LIMIT 1
+  `);
+  const names = new Map<string, { name: string; source: "saved_contact" | "message" }>();
+  for (const jid of jids) {
+    const saved = savedContact.get(jid) as { name: string } | undefined;
+    if (saved) {
+      names.set(jid, { name: saved.name, source: "saved_contact" });
+      continue;
+    }
+    const message = latestMessage.get(jid) as { name: string } | undefined;
+    if (message) names.set(jid, { name: message.name, source: "message" });
+  }
+  return names;
 }
 
 export function storeChat(chat: Partial<Chat> & { jid: string }): void {

@@ -332,6 +332,33 @@ export async function sendWhatsAppMessage(
   }
 }
 
+// Sent one by one, in order: Baileys has no album message, and WhatsApp clients
+// stack consecutive photos into a grid anyway. Stops at the first failure.
+export async function sendWhatsAppImages(
+  logger: P.Logger,
+  recipientJid: string,
+  images: { url: string; caption?: string }[]
+): Promise<string[]> {
+  const sock = activeSocket;
+  if (!sock?.user) {
+    throw new Error("WhatsApp socket not connected.");
+  }
+  const jid = jidNormalizedUser(recipientJid);
+  const ids: string[] = [];
+  for (const { url, caption } of images) {
+    try {
+      const result = await sock.sendMessage(jid, { image: { url }, caption });
+      ids.push(result?.key.id ?? "");
+    } catch (error) {
+      throw new Error(
+        `Sent ${ids.length} of ${images.length} images; failed on ${url}: ${(error as Error).message}`
+      );
+    }
+  }
+  logger.info({ recipientJid: jid, count: ids.length }, "Images sent");
+  return ids;
+}
+
 // Downloads once into data/media/ and reuses the file afterwards.
 export async function downloadMedia(
   logger: P.Logger,

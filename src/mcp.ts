@@ -19,7 +19,7 @@ import {
   getMessageMedia,
 } from "./database.ts";
 
-import { sendWhatsAppMessage, downloadMedia } from "./whatsapp.ts";
+import { sendWhatsAppMessage, sendWhatsAppImages, downloadMedia } from "./whatsapp.ts";
 import { type P } from "pino";
 
 function formatDbMessageForJson(msg: DbMessage) {
@@ -448,6 +448,77 @@ function createServer(mcpLogger: P.Logger, waLogger: P.Logger): McpServer {
           content: [
             { type: "text", text: `Error sending message: ${error.message}` },
           ],
+        };
+      }
+    },
+  );
+
+  // Public GCS objects only. The server fetches these URLs itself, so an open
+  // allowlist would let a prompt pull internal endpoints (cloud metadata, other
+  // containers) and post the result to WhatsApp.
+  const gcsUrl = z
+    .string()
+    .refine((u) => {
+      if (!URL.canParse(u)) return false;
+      const { protocol, hostname } = new URL(u);
+      return (
+        protocol === "https:" &&
+        (hostname === "storage.googleapis.com" ||
+          hostname.endsWith(".storage.googleapis.com"))
+      );
+    }, "Must be a public https://storage.googleapis.com/ URL");
+
+  server.tool(
+    "send_images",
+    {
+      recipient: z
+        .string()
+        .describe(
+          "Recipient JID (user or group, e.g., '12345@s.whatsapp.net' or 'group123@g.us')",
+        ),
+      images: z
+        .array(
+          z.object({
+            url: gcsUrl.describe("Public Google Cloud Storage URL of the image"),
+            caption: z.string().optional().describe("Caption shown under this image"),
+          }),
+        )
+        .min(1)
+        .max(30)
+        .describe("Images in send order; each one becomes its own WhatsApp message"),
+    },
+    async ({ recipient, images }) => {
+      mcpLogger.info(
+        `[MCP Tool] Executing send_images to ${recipient} (${images.length} images)`,
+      );
+      if (!recipient.includes("@")) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Invalid recipient format: "${recipient}". Use number@s.whatsapp.net or group@g.us.`,
+            },
+          ],
+        };
+      }
+      try {
+        const ids = await sendWhatsAppImages(waLogger, recipient, images);
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Sent ${ids.length} images to ${jidNormalizedUser(recipient)} (IDs: ${ids.join(", ")}).`,
+            },
+          ],
+        };
+      } catch (error: any) {
+        mcpLogger.error(
+          `[MCP Tool Error] send_images failed for ${recipient}: ${error.message}`,
+        );
+        return {
+          isError: true,
+          content: [{ type: "text", text: `Error sending images: ${error.message}` }],
         };
       }
     },

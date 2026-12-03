@@ -7,6 +7,9 @@
   "author": "jlucaso",
   "license": "ISC",
   "description": "",
+  "scripts": {
+    "postinstall": "node scripts/patch-baileys-contact-sync.mjs"
+  },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@whiskeysockets/baileys": "^6.7.16",

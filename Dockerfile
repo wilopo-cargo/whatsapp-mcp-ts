@@ -3,6 +3,7 @@ FROM node:24-alpine
 WORKDIR /app
 
 COPY package.json package-lock.json ./
+COPY scripts/patch-baileys-contact-sync.mjs ./scripts/
 # git: Baileys pulls libsignal straight from GitHub.
 RUN apk add --no-cache git \
     && npm ci --omit=dev \

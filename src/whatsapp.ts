@@ -41,6 +41,10 @@ export type WhatsAppSocket = ReturnType<typeof makeWASocket>;
 // Replaced on every reconnect; WhatsApp forces one right after QR pairing.
 let activeSocket: WhatsAppSocket | null = null;
 
+// Closes since the last successful open. Drives the reconnect backoff, because
+// reconnecting in a tight loop can get the number flagged by WhatsApp.
+let failedConnects = 0;
+
 // Baileys asks for group metadata on every group send; serve it from memory.
 const groupCache = new Map<string, GroupMetadata>();
 
@@ -173,8 +177,14 @@ export async function startWhatsAppConnection(
           lastDisconnect?.error
         );
         if (statusCode !== DisconnectReason.loggedOut) {
-          logger.info("Reconnecting...");
-          startWhatsAppConnection(logger);
+          const delayMs = Math.min(60_000, 1000 * 2 ** failedConnects++);
+          if (failedConnects === 5) {
+            logger.error(
+              "Still can't connect. If this started after an update that changed the browser identity, the link is stale: delete auth_info and data, then scan a new QR."
+            );
+          }
+          logger.info(`Reconnecting in ${delayMs / 1000}s...`);
+          setTimeout(() => startWhatsAppConnection(logger), delayMs);
         } else {
           logger.error(
             "Connection closed: Logged Out. Please delete auth_info and restart."
@@ -182,6 +192,7 @@ export async function startWhatsAppConnection(
           process.exit(1);
         }
       } else if (connection === "open") {
+        failedConnects = 0;
         logger.info(`Connection opened. WA user: ${sock.user?.name}`);
         console.error("Logged as", sock.user?.name);
         try {

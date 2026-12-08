@@ -16,6 +16,7 @@ import {
   getMessagesAround,
   searchDbForContacts,
   searchMessages,
+  getMessagesInRange,
   getMessageMedia,
 } from "./database.ts";
 
@@ -338,6 +339,72 @@ function createServer(mcpLogger: P.Logger, waLogger: P.Logger): McpServer {
           isError: true,
           content: [{ type: "text", text: `Could not list WhatsApp group members: ${message}` }],
         };
+      }
+    },
+  );
+
+  server.registerTool(
+    "list_messages_in_range",
+    {
+      description:
+        "Fetch every synced message sent in a time range across all chats in one call, grouped by chat. " +
+        "Use this for audits or daily reviews instead of calling list_messages per chat. " +
+        "`chats_in_range` lists every chat with messages in the range (the full coverage list); " +
+        "keep calling with `next_page` until `has_more` is false to read them all.",
+      inputSchema: {
+        since: z.string().datetime({ offset: true })
+          .describe("Inclusive start, ISO 8601 with offset, e.g. 2026-12-07T00:00:00+07:00 for WIB midnight"),
+        until: z.string().datetime({ offset: true })
+          .describe("Exclusive end, ISO 8601 with offset, e.g. 2026-12-08T00:00:00+07:00"),
+        groups_only: z.boolean().optional().default(true)
+          .describe("Only group chats (default true); false includes one-to-one chats"),
+        chat_jids: z.array(z.string()).optional()
+          .describe("Optional: restrict to these chat JIDs"),
+        limit: z.number().int().positive().max(1000).optional().default(300)
+          .describe("Max messages per page (default 300, max 1000)"),
+        page: z.number().int().nonnegative().optional().default(0)
+          .describe("Page number (0-indexed, default 0)"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ since, until, groups_only, chat_jids, limit, page }) => {
+      const start = new Date(since);
+      const end = new Date(until);
+      if (start >= end) {
+        return { isError: true, content: [{ type: "text", text: "`since` must be earlier than `until`." }] };
+      }
+      try {
+        const { chats, messages } = getMessagesInRange(start, end, {
+          chatJids: chat_jids,
+          groupsOnly: groups_only,
+          limit,
+          page,
+        });
+        const total = chats.reduce((sum, c) => sum + c.count, 0);
+        const byChat = new Map<string, { chat_jid: string; chat_name: string; messages: object[] }>();
+        for (const msg of messages) {
+          const m = formatDbMessageForJson(msg);
+          let group = byChat.get(m.chat_jid);
+          if (!group) byChat.set(m.chat_jid, (group = { chat_jid: m.chat_jid, chat_name: m.chat_name, messages: [] }));
+          group.messages.push({ id: m.id, time: m.timestamp, sender: m.sender_display, sender_jid: m.sender_jid, text: m.content });
+        }
+        const hasMore = (page + 1) * limit < total;
+        const result = {
+          since: start.toISOString(),
+          until: end.toISOString(),
+          total_chats: chats.length,
+          total_messages: total,
+          page,
+          has_more: hasMore,
+          next_page: hasMore ? page + 1 : null,
+          chats_in_range: chats.map((c) => ({ jid: c.jid, name: c.name ?? c.jid.split("@")[0], messages: c.count })),
+          messages_by_chat: [...byChat.values()],
+        };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        mcpLogger.error({ err: error, since, until }, "Could not list WhatsApp messages in range");
+        return { isError: true, content: [{ type: "text", text: `Could not list messages in range: ${message}` }] };
       }
     },
   );

@@ -530,6 +530,37 @@ export function searchMessages(
   }
 }
 
+// Timestamps are stored via toISOString(), so ISO string comparison is chronological.
+export function getMessagesInRange(
+  since: Date,
+  until: Date,
+  options: { chatJids?: string[] | null; groupsOnly?: boolean; limit?: number; page?: number } = {},
+): { chats: { jid: string; name: string | null; count: number }[]; messages: Message[] } {
+  const { chatJids = null, groupsOnly = true, limit = 300, page = 0 } = options;
+  let where = "m.timestamp >= ? AND m.timestamp < ?";
+  const params: (string | number)[] = [since.toISOString(), until.toISOString()];
+  if (groupsOnly) where += " AND m.chat_jid LIKE '%@g.us'";
+  if (chatJids?.length) {
+    where += " AND m.chat_jid IN (SELECT value FROM json_each(?))";
+    params.push(JSON.stringify(chatJids));
+  }
+  const db = getDb();
+  const chats = db.prepare(`
+      SELECT m.chat_jid AS jid, c.name, COUNT(*) AS count
+      FROM messages m JOIN chats c ON m.chat_jid = c.jid
+      WHERE ${where}
+      GROUP BY m.chat_jid ORDER BY m.chat_jid
+  `).all(...params) as { jid: string; name: string | null; count: number }[];
+  const rows = db.prepare(`
+      SELECT m.id, m.chat_jid, m.sender, m.sender_name, m.content, m.timestamp, m.is_from_me, c.name AS chat_name
+      FROM messages m JOIN chats c ON m.chat_jid = c.jid
+      WHERE ${where}
+      ORDER BY m.chat_jid, m.timestamp, m.id
+      LIMIT ? OFFSET ?
+  `).all(...params, limit, page * limit) as any[];
+  return { chats, messages: rows.map(rowToMessage) };
+}
+
 export function closeDatabase(): void {
   if (dbInstance) {
     try {
